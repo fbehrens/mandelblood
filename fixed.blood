@@ -1,0 +1,72 @@
+namespace mandel
+
+const LIMB: f64 = 4294967296.0
+
+/// Sign-magnitude fixed point: little-endian 32-bit limbs, the top one holding the integer part.
+pub struct Fixed { neg: bool, mag: Vec<u32> }
+
+pub fn Fixed.from_limbs(neg: bool, limbs: [u32]) -> Fixed {
+    let mag: Vec<u32> = Vec.with_capacity(limbs.len())
+    for i in 0..limbs.len() { mag.push(limbs[i]) }
+    Fixed { neg: neg, mag: mag }
+}
+
+pub fn Fixed.to_f64(a: Fixed) -> f64 {
+    let acc: f64 = 0.0
+    for i in 0..a.mag.len() { acc = acc / LIMB + a.mag[i].to_f64() }
+    if a.neg { -acc } else { acc }
+}
+
+fn mag_less(a: [u32], b: [u32]) -> bool {
+    let i = a.len()
+    while i > 0 {
+        i -= 1
+        if a[i] != b[i] { return a[i] < b[i] }
+    }
+    false
+}
+
+/// `a += b`, or `a -= b` when `negate`; both must have the same limb count.
+pub fn Fixed.accumulate(mut a: Fixed, b: Fixed, negate: bool) {
+    let n = a.mag.len()
+    let b_neg = b.neg != negate
+    if a.neg == b_neg {
+        let carry: u64 = 0
+        for i in 0..n {
+            let t = a.mag[i].to_u64() + b.mag[i].to_u64() + carry
+            a.mag[i] = t.to_u32()
+            carry = t >> 32
+        }
+        return
+    }
+    let flip = mag_less(a.mag, b.mag)
+    let borrow: u64 = 0
+    for i in 0..n {
+        let x = a.mag[i].to_u64()
+        let y = b.mag[i].to_u64()
+        let hi = if flip { y } else { x }
+        let lo = (if flip { x } else { y }) + borrow
+        borrow = if hi < lo { 1 } else { 0 }
+        a.mag[i] = (hi + (borrow << 32) - lo).to_u32()
+    }
+    if flip { a.neg = b_neg }
+}
+
+/// `out = a * b`, truncated; `wide` is reusable scratch.
+pub fn Fixed.multiply(a: Fixed, b: Fixed, mut wide: Vec<u32>, mut out: Fixed) {
+    let n = a.mag.len()
+    wide.clear()
+    for _ in 0..2 * n { wide.push(0) }
+    for i in 0..n {
+        let x = a.mag[i].to_u64()
+        let carry: u64 = 0
+        for j in 0..n {
+            let t = x * b.mag[j].to_u64() + wide[i + j].to_u64() + carry
+            wide[i + j] = t.to_u32()
+            carry = t >> 32
+        }
+        wide[i + n] = carry.to_u32()
+    }
+    for k in 0..n { out.mag[k] = wide[k + n - 1] }
+    out.neg = a.neg != b.neg
+}

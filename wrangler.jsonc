@@ -1,0 +1,6 @@
+{
+  "name": "mandelblood",
+  "compatibility_date": "2026-12-01",
+  "assets": { "directory": "./web" },
+  "routes": [{ "pattern": "mandelblood.aufb.de", "custom_domain": true }]
+}

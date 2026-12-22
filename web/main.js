@@ -1,0 +1,192 @@
+import { toBig, toNum } from './view.js';
+import { createPainter } from './gl.js';
+import { createRenderer } from './renderer.js';
+
+const $ = (id) => document.getElementById(id);
+const canvas = $('view');
+const HOME = { x: -0.65, y: 0, scale: 2.6 };
+const PLACES = [
+  HOME,
+  { x: -0.743643887037151, y: -0.13182590420533, scale: 4e-5 },
+  { x: -0.0880, y: -0.6564, scale: 0.005 },
+  { x: 0.2925755, y: 0.0149977, scale: 0.004 },
+  { x: -0.1011, y: -0.9563, scale: 0.05 },
+];
+const MIN_SCALE = 1e-240, MAX_SCALE = 6, MAX_PIXELS = 3.5e6;
+
+const fail = (e) => { console.error(e); $('error').textContent = e.message ?? e; $('error').hidden = false; };
+
+let view = parseHash() ?? place(HOME);
+let velocity = 0;                 // d ln(scale) / dt
+let anchor = { x: 0, y: 0 };      // zoom centre in view heights from the middle
+let dive = false, target = null;
+let palette = 0;
+let front = null, back = null;    // finished frames
+
+function place(p) { return { x: toBig(p.x), y: toBig(p.y), scale: p.scale }; }
+
+function parseHash() {
+  const [x, y, scale] = location.hash.slice(1).split('_');
+  const big = (s) => (s[0] === '-' ? -BigInt('0x' + s.slice(1)) : BigInt('0x' + s));
+  try {
+    const v = { x: big(x), y: big(y), scale: Number(scale) };
+    return v.scale >= MIN_SCALE && v.scale <= MAX_SCALE && Math.abs(toNum(v.x)) < 4 && Math.abs(toNum(v.y)) < 4 ? v : null;
+  } catch { return null; }
+}
+
+function saveHash() {
+  history.replaceState(null, '', `#${view.x.toString(16)}_${view.y.toString(16)}_${view.scale}`);
+}
+
+function move(dx, dy) {
+  const clamp = (b) => (toNum(b) > 3 ? toBig(3) : toNum(b) < -3 ? toBig(-3) : b);
+  view = { ...view, x: clamp(view.x + toBig(dx * view.scale)), y: clamp(view.y + toBig(dy * view.scale)) };
+}
+
+function zoom(factor, at) {
+  const scale = Math.min(MAX_SCALE, Math.max(MIN_SCALE, view.scale * factor));
+  if (scale === view.scale) return void (velocity = 0);
+  move(at.x * (1 - scale / view.scale), at.y * (1 - scale / view.scale));
+  view.scale = scale;
+}
+
+/**
+ * Picks a point to dive towards: hugging the set, with a middling escape count. The slowest pixels
+ * lead into the edge of a minibrot, where the work explodes and little is left to see.
+ */
+function pickTarget(frame) {
+  const heading = target ? offset(target, frame) : { x: 0, y: 0 };
+  const near = frame.samples.filter((s) => s.n >= 0).sort((a, b) => a.d - b.d).slice(0, 400).sort((a, b) => a.n - b.n);
+  if (!near.length) return;
+  const middle = near[near.length >> 1].n;
+  let best = -Infinity, pick;
+  for (const s of near) {
+    const score = -3 * Math.abs(Math.log(s.n / middle)) - 3 * Math.hypot(s.x - heading.x, s.y - heading.y) + Math.random() * 0.3;
+    if (score > best) { best = score; pick = s; }
+  }
+  target = { x: frame.x + toBig(pick.x * frame.scale), y: frame.y + toBig(pick.y * frame.scale), pickedAt: frame.scale };
+}
+
+const offset = (p, v) => ({ x: toNum(p.x - v.x) / v.scale, y: toNum(p.y - v.y) / v.scale });
+
+function setDive(on) {
+  dive = on;
+  target = null;
+  $('dive').classList.toggle('on', on);
+  $('dive').textContent = on ? '■ Stop' : '▶ Autopilot';
+}
+
+function go(p) { setDive(false); velocity = 0; view = place(p); }
+
+function onFrame(f) {
+  if (front && front.scale === f.scale && front.x === f.x && front.y === f.y) painter.release(front.texture);
+  else {
+    if (back) painter.release(back.texture);
+    back = front;
+  }
+  front = f;
+  if (dive && (!target || f.scale < target.pickedAt / 6)) pickTarget(f);
+  $('iter').textContent = f.maxIter.toLocaleString('en');
+  $('rate').textContent = (f.rate / 1e9).toFixed(2) + ' G/s';
+  $('frame').textContent = `${f.ms.toFixed(0)} ms · ${f.w}×${f.h}`;
+  $('bits').textContent = `${f.bits}-bit · ${f.orbit.toLocaleString('en')} steps`;
+}
+
+function layer(f) {
+  const o = offset(view, f);
+  return { texture: f.texture, x: o.x, y: o.y, zoom: view.scale / f.scale };
+}
+
+let last = performance.now(), saved = 0;
+function tick(now) {
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  const ratio = Math.min(devicePixelRatio || 1, Math.sqrt(MAX_PIXELS / (innerWidth * innerHeight)));
+  const size = { w: Math.max(1, Math.round(innerWidth * ratio)), h: Math.max(1, Math.round(innerHeight * ratio)) };
+  if (canvas.width !== size.w || canvas.height !== size.h) { canvas.width = size.w; canvas.height = size.h; }
+
+  if (dive && target) {
+    if (view.scale <= MIN_SCALE * 1.01) setDive(false);
+    else {
+      // Slow down when the workers cannot keep up, instead of flying into a blur.
+      const lag = front ? Math.log2(front.scale / view.scale) : 0;
+      const speed = -0.8 * Math.min(1, Math.max(0, 2 - lag));
+      velocity += (speed - velocity) * (1 - Math.exp(-3 * dt));
+      anchor = offset(target, view);
+      const pull = 1 - Math.exp(-0.9 * dt);
+      move(anchor.x * pull, anchor.y * pull);
+      anchor = offset(target, view);
+    }
+  } else velocity *= Math.exp(-5 * dt);
+  if (Math.abs(velocity) > 0.005) zoom(Math.exp(velocity * dt), anchor);
+  else velocity = 0;
+
+  // Zooming out, render the view we are about to reach so that the edges are filled.
+  const ahead = velocity > 0 ? Math.min(MAX_SCALE, view.scale * Math.exp(velocity * 0.12)) : view.scale;
+  renderer.pump({ ...view, scale: ahead }, size);
+  painter.draw([front, back].filter(Boolean).map(layer), now / 1000, palette);
+
+  const depth = HOME.scale / view.scale;
+  $('zoom').textContent = depth < 1e6 ? depth.toFixed(depth < 10 ? 1 : 0) + '×' : depth.toExponential(1).replace(/e\+(\d+)/, (_, n) => ' · 10' + [...n].map((d) => '⁰¹²³⁴⁵⁶⁷⁸⁹'[d]).join('')) + '×';
+  $('depth').style.width = Math.min(100, Math.max(0, Math.log(depth) / Math.log(HOME.scale / MIN_SCALE) * 100)) + '%';
+  if (now - saved > 1000 && !dragging.size) { saveHash(); saved = now; }
+  requestAnimationFrame(tick);
+}
+
+// Input
+const dragging = new Map();
+const toView = (e) => ({ x: (e.clientX - innerWidth / 2) / innerHeight, y: (e.clientY - innerHeight / 2) / innerHeight });
+
+canvas.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  setDive(false);
+  anchor = toView(e);
+  const delta = e.deltaY * (e.deltaMode ? 30 : 1) * (e.ctrlKey ? 6 : 1);
+  velocity = Math.max(-6, Math.min(6, velocity + delta * 0.012));
+}, { passive: false });
+canvas.addEventListener('pointerdown', (e) => {
+  canvas.setPointerCapture(e.pointerId);
+  dragging.set(e.pointerId, toView(e));
+  setDive(false);
+  velocity = 0;
+});
+canvas.addEventListener('pointermove', (e) => {
+  const was = dragging.get(e.pointerId);
+  if (!was) return;
+  const now = toView(e);
+  dragging.set(e.pointerId, now);
+  const other = [...dragging].find(([id]) => id !== e.pointerId)?.[1];
+  const share = other ? 0.5 : 1;
+  move((was.x - now.x) * share, (was.y - now.y) * share);
+  if (other) {
+    const before = Math.hypot(was.x - other.x, was.y - other.y), after = Math.hypot(now.x - other.x, now.y - other.y);
+    if (after > 0.01) zoom(before / after, { x: (now.x + other.x) / 2, y: (now.y + other.y) / 2 });
+  }
+});
+for (const type of ['pointerup', 'pointercancel']) canvas.addEventListener(type, (e) => dragging.delete(e.pointerId));
+canvas.addEventListener('dblclick', (e) => { anchor = toView(e); velocity = -6; });
+
+const actions = {
+  dive: () => { setDive(!dive); if (dive && front) pickTarget(front); },
+  palette: () => { palette = (palette + 1) % painter.palettes; },
+  home: () => go(HOME),
+  hide: () => document.body.classList.toggle('bare'),
+};
+for (const id of ['dive', 'palette', 'home']) $(id).onclick = actions[id];
+document.querySelectorAll('[data-place]').forEach((b) => { b.onclick = () => go(PLACES[b.dataset.place]); });
+addEventListener('keydown', (e) => {
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  const action = { ' ': 'dive', p: 'palette', h: 'home', u: 'hide' }[e.key];
+  if (action) { e.preventDefault(); actions[action](); }
+  else if (PLACES[e.key]) go(PLACES[e.key]);
+});
+
+let painter, renderer;
+try {
+  painter = createPainter(canvas);
+  const bytes = await (await fetch('mandel.wasm')).arrayBuffer();
+  renderer = await createRenderer(await WebAssembly.compile(bytes), painter, onFrame, fail);
+  $('threads').textContent = `${renderer.threads} × SIMD`;
+  $('size').textContent = (bytes.byteLength / 1024).toFixed(1) + ' KB';
+  requestAnimationFrame(tick);
+} catch (e) { fail(e); }

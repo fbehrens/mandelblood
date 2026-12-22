@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mandelbrot in Blood</title>
+<link rel="icon" href="data:,">
+<style>
+  * { box-sizing: border-box }
+  body { margin: 0; overflow: hidden; background: #050508; color: #f3ece6; font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace }
+  #view { position: fixed; inset: 0; width: 100vw; height: 100vh; touch-action: none; cursor: grab }
+  #view:active { cursor: grabbing }
+  .glass { position: fixed; background: #0a080cb8; backdrop-filter: blur(14px); border: 1px solid #ffffff1c; border-radius: 12px }
+  #info { top: 18px; left: 18px; width: 270px; padding: 14px 16px; pointer-events: none }
+  h1 { margin: 0; font-size: 15px } h1 b { color: #ff4d4d }
+  #zoom { font-size: 25px; margin: 6px 0 4px; white-space: nowrap }
+  .bar { height: 3px; background: #ffffff22; border-radius: 2px; margin-bottom: 10px } #depth { height: 100%; width: 0; background: #ff4d4d; border-radius: 2px }
+  dl { display: grid; grid-template-columns: auto 1fr; gap: 1px 12px; margin: 0; font-size: 12px }
+  dt { opacity: .6 } dd { margin: 0; text-align: right; white-space: nowrap }
+  #controls { bottom: 18px; left: 50%; transform: translateX(-50%); padding: 7px; display: flex; gap: 5px; max-width: calc(100vw - 20px); overflow-x: auto }
+  button { font: inherit; color: inherit; background: #ffffff12; border: 0; border-radius: 7px; padding: 8px 12px; cursor: pointer; white-space: nowrap }
+  button:hover { background: #ffffff2c } #dive { background: #c22b2b; min-width: 118px } #dive.on { background: #6d2020 }
+  #error { inset: auto 18px 80px; padding: 14px; color: #ff9b9b }
+  .bare .glass:not(#error) { display: none }
+  @media (max-width: 600px) { dl { display: none } #info { width: auto } }
+</style>
+<canvas id="view"></canvas>
+<section id="info" class="glass">
+  <h1>Mandelbrot in <b>Blood</b></h1>
+  <div id="zoom">1×</div>
+  <div class="bar"><div id="depth"></div></div>
+  <dl>
+    <dt>speed</dt><dd id="rate">–</dd>
+    <dt>frame</dt><dd id="frame">–</dd>
+    <dt>iterations</dt><dd id="iter">–</dd>
+    <dt>orbit</dt><dd id="bits">–</dd>
+    <dt>threads</dt><dd id="threads">–</dd>
+    <dt>wasm</dt><dd id="size">–</dd>
+  </dl>
+</section>
+<nav id="controls" class="glass">
+  <button id="dive" title="space">▶ Autopilot</button>
+  <button id="palette" title="p">Palette</button>
+  <button data-place="1" title="1">Seahorses</button>
+  <button data-place="2" title="2">Triple spiral</button>
+  <button data-place="3" title="3">Elephants</button>
+  <button data-place="4" title="4">Lightning</button>
+  <button id="home" title="h">Home</button>
+</nav>
+<div id="error" class="glass" hidden></div>
+<script type="module" src="main.js"></script>
+</html>

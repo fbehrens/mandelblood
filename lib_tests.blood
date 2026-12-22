@@ -1,0 +1,97 @@
+namespace mandel
+
+fn reference(x_neg: u32, x: [u32], y_neg: u32, y: [u32], max_iter: u32) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for _ in 0..2 * (max_iter.to_u64() + 1) { out.push(0.0) }
+    let n = orbit(x_neg, x, y_neg, y, max_iter, mut out)
+    out.truncate(2 * n.to_u64())
+    out
+}
+
+/// Escape count by plain f64 iteration, -1 when bounded.
+fn naive(cx: f64, cy: f64, max_iter: u64) -> f64 {
+    let x: f64 = 0.0
+    let y: f64 = 0.0
+    for i in 1..=max_iter {
+        let t = x * x - y * y + cx
+        y = 2.0 * x * y + cy
+        x = t
+        let mag = x * x + y * y
+        if mag > BAILOUT { return i.to_f64() + 1.0 - std.f64.log2(std.f64.log2(mag) * 0.5) }
+    }
+    -1.0
+}
+
+test "fixed point signs" {
+    // 1.5 * -2.25 = -3.375, then + 1.5 = -1.875
+    let a = Fixed.from_limbs(false, [0, 0x80000000, 1])
+    let b = Fixed.from_limbs(true, [0, 0x40000000, 2])
+    let wide: Vec<u32> = []
+    let p = a.clone()
+    Fixed.multiply(a, b, mut wide, mut p)
+    assert Fixed.to_f64(p) == -3.375
+    Fixed.accumulate(mut p, a, false)
+    assert Fixed.to_f64(p) == -1.875
+    Fixed.accumulate(mut p, b, true)
+    assert Fixed.to_f64(p) == 0.375
+}
+
+test "reference orbits" {
+    // c = -1 cycles 0, -1, 0; c = i cycles between -1+i and -i
+    let a = reference(1, [0, 1], 0, [0, 0], 4)
+    assert a[2] == -1.0 && a[4] == 0.0 && a[6] == -1.0
+    let b = reference(0, [0, 0], 0, [0, 1], 9)
+    assert b.len() == 20
+    assert b[18] == 0.0 && b[19] == -1.0
+    // c = 1 escapes: 0 1 2 5 26 677
+    let c = reference(0, [0, 1], 0, [0, 0], 50)
+    assert c.len() == 12 && c[10] == 677.0
+}
+
+test "tiles match plain iteration" {
+    // A bounded reference (-1) and one that escapes at once (1), over the whole set.
+    for r in 0u64..2 {
+        let neg: u32 = if r == 0 { 1 } else { 0 }
+        let ref_x: f64 = if r == 0 { -1.0 } else { 1.0 }
+        let path = reference(neg, [0, 1], 0, [0, 0], 300)
+        let out: Vec<f32> = []
+        for _ in 0u64..4960 { out.push(0.0) }
+        let step: f64 = 0.0791
+        let left: f64 = -2.2
+        let top: f64 = -1.21
+        let spent = tile(path, ref_x, 0.0, left - ref_x, top, step, 40, 31, 300, mut out)
+        assert spent > 1000.0
+        for i in 0u64..1240 {
+            let x = left + ((i % 40).to_f64() + 0.5) * step
+            let y = top + ((i / 40).to_f64() + 0.5) * step
+            let want = naive(x, y, 300)
+            let got = out[i * 4].to_f64()
+            let diff = want - got
+            assert diff < 0.01 && diff > -0.01
+        }
+    }
+}
+
+test "deep tiles match arbitrary precision" {
+    // Around c = i with pixels 2^-100 (about 1e-30) apart, far below what f64 can tell apart.
+    let path = reference(0, [0, 0, 0, 0, 0], 0, [0, 0, 0, 0, 1], 2000)
+    let step: f64 = 1.0
+    for _ in 0u64..100 { step = step / 2.0 }
+    let out: Vec<f32> = []
+    for _ in 0u64..256 { out.push(0.0) }
+    tile(path, 0.0, 1.0, step * 0.5, step * 0.5, step, 8, 8, 2000, mut out)
+    for i in 0u64..64 {
+        // Pixel centres sit at whole multiples of the step: 1..8 units of 2^-100.
+        let x = ((i % 8 + 1) << 28).to_u32()
+        let y = ((i / 8 + 1) << 28).to_u32()
+        let x_carry = ((i % 8 + 1) >> 4).to_u32()
+        let y_carry = ((i / 8 + 1) >> 4).to_u32()
+        let exact = reference(0, [x, x_carry, 0, 0, 0], 0, [y, y_carry, 0, 0, 1], 2000)
+        let at = exact.len() - 2
+        let mag = exact[at] * exact[at] + exact[at + 1] * exact[at + 1]
+        assert mag > 10000.0
+        let want = (at / 2).to_f64() + 1.0 - std.f64.log2(std.f64.log2(mag) * 0.5)
+        let diff = want - out[i * 4].to_f64()
+        assert diff < 0.02 && diff > -0.02
+    }
+}

@@ -1,0 +1,213 @@
+namespace mandel
+
+/// |z|^2 at which a point counts as escaped; large, so the smooth colouring has no bands.
+const BAILOUT: f64 = 1000000.0
+const IDLE: u64 = 0xffffffff
+
+/// Iterates the reference point in arbitrary precision and writes z_0, z_1, ... as f64 (re, im)
+/// pairs. Returns how many points it wrote; the last one has escaped or is z_max_iter.
+pub fn orbit(x_neg: u32, x: [u32], y_neg: u32, y: [u32], max_iter: u32, mut out: [f64]) -> u32 {
+    let cx = Fixed.from_limbs(x_neg != 0, x)
+    let cy = Fixed.from_limbs(y_neg != 0, y)
+    let zx = Fixed.from_limbs(false, x)
+    let zy = Fixed.from_limbs(false, y)
+    for i in 0..x.len() {
+        zx.mag[i] = 0
+        zy.mag[i] = 0
+    }
+    let xx = zx.clone()
+    let yy = zx.clone()
+    let xy = zx.clone()
+    let wide: Vec<u32> = []
+    out[0] = 0.0
+    out[1] = 0.0
+    for i in 1..=max_iter.to_u64() {
+        // z = z^2 + c
+        Fixed.multiply(zx, zx, mut wide, mut xx)
+        Fixed.multiply(zy, zy, mut wide, mut yy)
+        Fixed.multiply(zx, zy, mut wide, mut xy)
+        std.mem.swap(mut zx, mut xx)
+        Fixed.accumulate(mut zx, yy, true)
+        Fixed.accumulate(mut zx, cx, false)
+        std.mem.swap(mut zy, mut xy)
+        let half = zy.clone()
+        Fixed.accumulate(mut zy, half, false)
+        Fixed.accumulate(mut zy, cy, false)
+        let fx = Fixed.to_f64(zx)
+        let fy = Fixed.to_f64(zy)
+        out[2 * i] = fx
+        out[2 * i + 1] = fy
+        if fx * fx + fy * fy > 10000.0 { return i.to_u32() + 1 }
+    }
+    max_iter + 1
+}
+
+/// Main cardioid and period-2 bulb: the big interior areas, decided without iterating.
+fn in_main_bulbs(x: f64, y: f64) -> bool {
+    let q = (x - 0.25) * (x - 0.25) + y * y
+    q * (q + x - 0.25) <= 0.25 * y * y || (x + 1.0) * (x + 1.0) + y * y <= 0.0625
+}
+
+/// Smooth iteration count, unit surface normal and distance to the set in pixels.
+fn write_escaped(mut out: [f32], at: u64, count: u64, x: f64, y: f64, ex: f64, ey: f64) {
+    let mag = x * x + y * y
+    let len = std.f64.hypot(ex, ey)
+    let r = std.f64.hypot(x, y)
+    let smooth = count.to_f64() + 1.0 - std.f64.log2(std.f64.log2(mag) * 0.5)
+    out[at] = smooth.to_f32()
+    out[at + 1] = 0.0
+    out[at + 2] = 0.0
+    out[at + 3] = 0.0
+    if std.f64.is_finite(len) && len > 0.0 {
+        let ux = ex / len
+        let uy = ey / len
+        out[at + 1] = ((x * ux + y * uy) / r).to_f32()
+        out[at + 2] = ((y * ux - x * uy) / r).to_f32()
+        out[at + 3] = (std.f64.ln(mag) * r / len).to_f32()
+    }
+}
+
+/// Renders a `w` x `h` tile by perturbing the reference `orbit`, two pixels per SIMD vector, and
+/// returns the iterations spent. (`left`, `top`) is the tile's corner relative to the reference;
+/// (`ref_x`, `ref_y`) is the reference itself, used only when `step` is coarse enough for f64.
+///
+/// Each pixel tracks its offset d from the orbit: d' = (Z + z) d + dc with z = Z + d. When z gets
+/// smaller than d it restarts at Z_0 = 0 with d = z, which avoids perturbation glitches.
+/// `out` gets four f32 per pixel, see `write_escaped`; the first is -1 inside the set.
+pub fn tile(orbit: [f64], ref_x: f64, ref_y: f64, left: f64, top: f64, step: f64, w: u32, h: u32, max_iter: u32, mut out: [f32]) -> f64 {
+    let width = w.to_u64()
+    let total = width * h.to_u64()
+    let limit = max_iter.to_u64()
+    let last = orbit.len() / 2 - 1
+    let coarse = step > 0.000000000001
+    let zero: simd<f64, 2> = std.simd.f64x2.splat(0.0)
+    let unit: simd<f64, 2> = std.simd.f64x2.splat(step)
+    let bail: simd<f64, 2> = std.simd.f64x2.splat(BAILOUT)
+
+    let pixel: [u64; 2] = [IDLE, IDLE]
+    let start: [u64; 2] = [0, 0]
+    let m: [u64; 2] = [0, 0]
+    let cx = zero
+    let cy = zero
+    let dx = zero
+    let dy = zero
+    let zx = zero
+    let zy = zero
+    let ex = zero
+    let ey = zero
+    let rx = zero
+    let ry = zero
+    let mag = zero
+    let n: u64 = 0
+    let stop: u64 = 0
+    let next: u64 = 0
+    let live: u64 = 0
+    let spent: u64 = 0
+    let first = true
+
+    while true {
+        let out_mask = (mag > bail).bitmask()
+        if first || out_mask != 0 || n == stop {
+            // Rare path: retire finished lanes and refill them with the next pixels.
+            let acx = cx.to_array()
+            let acy = cy.to_array()
+            let adx = dx.to_array()
+            let ady = dy.to_array()
+            let azx = zx.to_array()
+            let azy = zy.to_array()
+            let aex = ex.to_array()
+            let aey = ey.to_array()
+            let arx = rx.to_array()
+            let ary = ry.to_array()
+            for i in 0..2 {
+                let escaped = (out_mask >> i.to_u32()) & 1 != 0
+                let count = n - start[i]
+                if !first && !escaped && count < limit { continue }
+                if pixel[i] != IDLE {
+                    let at = pixel[i] * 4
+                    if escaped {
+                        write_escaped(mut out, at, count, azx[i], azy[i], aex[i], aey[i])
+                    } else {
+                        out[at] = -1.0
+                    }
+                    spent += count
+                    live -= 1
+                }
+                pixel[i] = IDLE
+                acx[i] = 0.0
+                acy[i] = 0.0
+                while next < total && pixel[i] == IDLE {
+                    let x = left + ((next % width).to_f64() + 0.5) * step
+                    let y = top + ((next / width).to_f64() + 0.5) * step
+                    if coarse && in_main_bulbs(ref_x + x, ref_y + y) {
+                        out[next * 4] = -1.0
+                    } else {
+                        pixel[i] = next
+                        acx[i] = x
+                        acy[i] = y
+                        live += 1
+                    }
+                    next += 1
+                }
+                start[i] = n
+                m[i] = 0
+                adx[i] = 0.0
+                ady[i] = 0.0
+                azx[i] = 0.0
+                azy[i] = 0.0
+                aex[i] = 0.0
+                aey[i] = 0.0
+                arx[i] = 0.0
+                ary[i] = 0.0
+            }
+            if live == 0 { return spent.to_f64() }
+            first = false
+            stop = std.num.min(start[0], start[1]) + limit
+            cx = std.simd.f64x2.from_array(acx)
+            cy = std.simd.f64x2.from_array(acy)
+            dx = std.simd.f64x2.from_array(adx)
+            dy = std.simd.f64x2.from_array(ady)
+            zx = std.simd.f64x2.from_array(azx)
+            zy = std.simd.f64x2.from_array(azy)
+            ex = std.simd.f64x2.from_array(aex)
+            ey = std.simd.f64x2.from_array(aey)
+            rx = std.simd.f64x2.from_array(arx)
+            ry = std.simd.f64x2.from_array(ary)
+        }
+
+        let rebase = zx * zx + zy * zy < dx * dx + dy * dy
+        let bits = rebase.bitmask()
+        if bits != 0 || m[0] == last || m[1] == last {
+            let r0 = bits & 1 != 0 || m[0] == last
+            let r1 = bits & 2 != 0 || m[1] == last
+            let mask: simd<bool, 2> = std.simd.boolx2.from_array([r0, r1])
+            dx = std.simd.f64x2.select(mask, zx, dx)
+            dy = std.simd.f64x2.select(mask, zy, dy)
+            rx = std.simd.f64x2.select(mask, zero, rx)
+            ry = std.simd.f64x2.select(mask, zero, ry)
+            if r0 { m[0] = 0 }
+            if r1 { m[1] = 0 }
+        }
+
+        let sx = rx + zx
+        let sy = ry + zy
+        let tx = sx * dx - sy * dy + cx
+        dy = sx * dy + sy * dx + cy
+        dx = tx
+        let gx = zx * ex - zy * ey
+        let gy = zx * ey + zy * ex
+        ex = gx + gx + unit
+        ey = gy + gy
+        m[0] += 1
+        m[1] += 1
+        let a = m[0] * 2
+        let b = m[1] * 2
+        rx = std.simd.f64x2.from_array([orbit[a], orbit[b]])
+        ry = std.simd.f64x2.from_array([orbit[a + 1], orbit[b + 1]])
+        zx = rx + dx
+        zy = ry + dy
+        mag = zx * zx + zy * zy
+        n += 1
+    }
+    0.0
+}
