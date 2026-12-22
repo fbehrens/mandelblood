@@ -222,7 +222,7 @@ const actions = {
   palette: () => { palette = (palette + 1) % painter.palettes; },
   home: () => go(HOME),
   hide: () => document.body.classList.toggle('bare'),
-  explain: () => { setMode(''); held.clear();$('explainer').showModal(); $('video').play().catch(() => {}); },
+  explain: () => { setMode(''); held.clear(); $('explainer').showModal(); $('video').play().catch(() => {}); },
 };
 $('explainer').addEventListener('close', () => $('video').pause());
 $('explainer').addEventListener('click', (e) => { if (e.target === $('explainer')) $('explainer').close(); });
@@ -230,6 +230,7 @@ for (const id of ['dive', 'fly', 'slow', 'fast', 'in', 'out', 'palette', 'home',
 document.querySelectorAll('[data-place]').forEach((b) => { b.onclick = () => go(PLACES[b.dataset.place]); });
 addEventListener('keydown', (e) => {
   if (e.metaKey || e.ctrlKey || e.altKey || $('explainer').open) return;
+  if (e.key === 'Enter' && e.target.tagName === 'A') return;  // let links open
   if (/^(Arrow(Left|Right|Up|Down)|i|o)$/.test(e.key)) {
     e.preventDefault();
     held.add(e.key);
