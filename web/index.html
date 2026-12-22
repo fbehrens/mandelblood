@@ -18,7 +18,9 @@
   dt { opacity: .6 } dd { margin: 0; text-align: right; white-space: nowrap }
   #controls { bottom: 18px; left: 50%; transform: translateX(-50%); padding: 7px; display: flex; gap: 5px; max-width: calc(100vw - 20px); overflow-x: auto }
   button { font: inherit; color: inherit; background: #ffffff12; border: 0; border-radius: 7px; padding: 8px 12px; cursor: pointer; white-space: nowrap }
-  button:hover { background: #ffffff2c } #dive { background: #c22b2b; min-width: 118px } #dive.on { background: #6d2020 }
+  button:hover { background: #ffffff2c } #dive { background: #c22b2b; min-width: 118px } #fly { min-width: 82px } #dive.on, #fly.on { background: #6d2020 }
+  #cockpit { bottom: 80px; left: 50%; transform: translateX(-50%); padding: 7px 7px 7px 14px; display: flex; align-items: center; gap: 6px; max-width: calc(100vw - 20px); overflow-x: auto; white-space: nowrap }
+  #cockpit[hidden] { display: none } #cockpit .on { background: #c22b2b } #speed { min-width: 44px; text-align: center }
   #progress { position: fixed; z-index: 1; inset: 0 0 auto; height: 4px; background: linear-gradient(90deg, #c22b2b, #ffc061); transform: scaleX(0); transform-origin: left; pointer-events: none; transition: opacity .6s }
   #progress.done { opacity: 0 } .bare #progress { display: none }
   #thanks { margin: 10px 0 0; font-size: 12px; opacity: .8 } a { color: #ff7a7a; pointer-events: auto }
@@ -45,8 +47,14 @@
   </dl>
   <p id="thanks">Thanks to <a href="https://blood-lang.org" target="_blank" rel="noopener">blood-lang.org</a></p>
 </section>
+<section id="cockpit" class="glass" hidden>
+  <span>←↑↓→ steer</span>
+  <button id="slow"><u>s</u>low</button><b id="speed"></b><button id="fast"><u>f</u>ast</button>
+  <button id="in">zoom <u>i</u>n</button><button id="out">zoom <u>o</u>ut</button>
+</section>
 <nav id="controls" class="glass">
   <button id="dive" title="space">▶ Autopilot</button>
+  <button id="fly" title="enter">✈ Fly</button>
   <button id="palette" title="p">Palette</button>
   <button data-place="1" title="1">Seahorses</button>
   <button data-place="2" title="2">Triple spiral</button>

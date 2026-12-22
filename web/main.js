@@ -19,7 +19,10 @@ const fail = (e) => { console.error(e); $('error').textContent = e.message ?? e;
 let view = parseHash() ?? place(HOME);
 let velocity = 0;                 // d ln(scale) / dt
 let anchor = { x: 0, y: 0 };      // zoom centre in view heights from the middle
-let dive = false, target = null;
+let mode = '';                    // '', 'dive' (autopilot) or 'fly' (steered by hand)
+let target = null;                // where the autopilot is heading
+let fly = { way: -1, speed: 0.5 };  // way: -1 zooms in, 1 out; speed as |velocity|
+let pan = { x: 0, y: 0 };         // steering, in view heights per second
 let palette = 0;
 let front = null, back = null;    // finished frames
 
@@ -69,14 +72,27 @@ function pickTarget(frame) {
 
 const offset = (p, v) => ({ x: toNum(p.x - v.x) / v.scale, y: toNum(p.y - v.y) / v.scale });
 
-function setDive(on) {
-  dive = on;
+function setMode(next) {
+  mode = next;
   target = null;
-  $('dive').classList.toggle('on', on);
-  $('dive').textContent = on ? '■ Stop' : '▶ Autopilot';
+  for (const [id, label] of [['dive', '▶ Autopilot'], ['fly', '✈ Fly']]) {
+    $(id).classList.toggle('on', mode === id);
+    $(id).textContent = mode === id ? '■ Stop' : label;
+  }
+  $('cockpit').hidden = mode !== 'fly';
+  showFlight();
 }
 
-function go(p) { setDive(false); velocity = 0; view = place(p); }
+function showFlight() {
+  $('speed').textContent = (fly.speed / 0.5).toFixed(1) + '×';
+  $('in').classList.toggle('on', fly.way < 0);
+  $('out').classList.toggle('on', fly.way > 0);
+}
+
+/** Stops the autopilot, which would fight manual input; Fly mode carries on. */
+function takeOver() { if (mode === 'dive') setMode(''); }
+
+function go(p) { takeOver(); velocity = 0; view = place(p); }
 
 function onFrame(f) {
   if (front && front.scale === f.scale && front.x === f.x && front.y === f.y) painter.release(front.texture);
@@ -85,7 +101,7 @@ function onFrame(f) {
     back = front;
   }
   front = f;
-  if (dive && (!target || f.scale < target.pickedAt / 6)) pickTarget(f);
+  if (mode === 'dive' && (!target || f.scale < target.pickedAt / 6)) pickTarget(f);
   $('iter').textContent = f.maxIter.toLocaleString('en');
   $('rate').textContent = (f.rate / 1e9).toFixed(2) + ' G/s';
   $('frame').textContent = `${f.ms.toFixed(0)} ms · ${f.w}×${f.h}`;
@@ -97,6 +113,22 @@ function layer(f) {
   return { texture: f.texture, x: o.x, y: o.y, zoom: view.scale / f.scale };
 }
 
+/** Eases the zoom velocity, slowing dives that outrun the workers instead of flying into a blur. */
+function cruise(wanted, dt) {
+  const lag = front ? Math.log2(front.scale / view.scale) : 0;
+  const speed = wanted < 0 ? wanted * Math.min(1, Math.max(0, 2 - lag)) : wanted;
+  velocity += (speed - velocity) * (1 - Math.exp(-3 * dt));
+}
+
+function steer(dt) {
+  const axis = (minus, plus) => held.has(plus) - held.has(minus);
+  const ease = 1 - Math.exp(-6 * dt);
+  pan.x += (axis('ArrowLeft', 'ArrowRight') * 0.6 - pan.x) * ease;
+  pan.y += (axis('ArrowUp', 'ArrowDown') * 0.6 - pan.y) * ease;
+  if (Math.hypot(pan.x, pan.y) < 0.002) pan = { x: 0, y: 0 };
+  else move(pan.x * dt, pan.y * dt);
+}
+
 let last = performance.now(), saved = 0;
 function tick(now) {
   const dt = Math.min(0.05, (now - last) / 1000);
@@ -105,25 +137,32 @@ function tick(now) {
   const size = { w: Math.max(1, Math.round(innerWidth * ratio)), h: Math.max(1, Math.round(innerHeight * ratio)) };
   if (canvas.width !== size.w || canvas.height !== size.h) { canvas.width = size.w; canvas.height = size.h; }
 
-  if (dive && target) {
-    if (view.scale <= MIN_SCALE * 1.01) setDive(false);
+  steer(dt);
+  const zoomKey = held.has('o') - held.has('i');
+  if (mode === 'dive' && target) {
+    if (view.scale <= MIN_SCALE * 1.01) setMode('');
     else {
-      // Slow down when the workers cannot keep up, instead of flying into a blur.
-      const lag = front ? Math.log2(front.scale / view.scale) : 0;
-      const speed = -0.8 * Math.min(1, Math.max(0, 2 - lag));
-      velocity += (speed - velocity) * (1 - Math.exp(-3 * dt));
+      cruise(-0.8, dt);
       anchor = offset(target, view);
       const pull = 1 - Math.exp(-0.9 * dt);
       move(anchor.x * pull, anchor.y * pull);
       anchor = offset(target, view);
     }
+  } else if (mode === 'fly' || zoomKey) {
+    anchor = { x: 0, y: 0 };
+    cruise(mode === 'fly' ? fly.way * fly.speed : zoomKey, dt);
   } else velocity *= Math.exp(-5 * dt);
   if (Math.abs(velocity) > 0.005) zoom(Math.exp(velocity * dt), anchor);
   else velocity = 0;
 
-  // Zooming out, render the view we are about to reach so that the edges are filled.
-  const ahead = velocity > 0 ? Math.min(MAX_SCALE, view.scale * Math.exp(velocity * 0.12)) : view.scale;
-  renderer.pump({ ...view, scale: ahead }, size);
+  // Zooming out or steering, render the view we are about to reach so that the edges are filled.
+  const ahead = { ...view };
+  if (velocity > 0) ahead.scale = Math.min(MAX_SCALE, view.scale * Math.exp(velocity * 0.12));
+  if (pan.x || pan.y) {
+    ahead.x += toBig(pan.x * 0.1 * view.scale);
+    ahead.y += toBig(pan.y * 0.1 * view.scale);
+  }
+  renderer.pump(ahead, size);
   painter.draw([front, back].filter(Boolean).map(layer), now / 1000, palette);
 
   const sharp = renderer.progress(view, size);
@@ -140,11 +179,12 @@ function tick(now) {
 
 // Input
 const dragging = new Map();
+const held = new Set();           // steering and zoom keys that are down
 const toView = (e) => ({ x: (e.clientX - innerWidth / 2) / innerHeight, y: (e.clientY - innerHeight / 2) / innerHeight });
 
 canvas.addEventListener('wheel', (e) => {
   e.preventDefault();
-  setDive(false);
+  setMode('');
   anchor = toView(e);
   const delta = e.deltaY * (e.deltaMode ? 30 : 1) * (e.ctrlKey ? 6 : 1);
   velocity = Math.max(-6, Math.min(6, velocity + delta * 0.012));
@@ -152,7 +192,7 @@ canvas.addEventListener('wheel', (e) => {
 canvas.addEventListener('pointerdown', (e) => {
   canvas.setPointerCapture(e.pointerId);
   dragging.set(e.pointerId, toView(e));
-  setDive(false);
+  takeOver();
   velocity = 0;
 });
 canvas.addEventListener('pointermove', (e) => {
@@ -172,22 +212,38 @@ for (const type of ['pointerup', 'pointercancel']) canvas.addEventListener(type,
 canvas.addEventListener('dblclick', (e) => { anchor = toView(e); velocity = -6; });
 
 const actions = {
-  dive: () => { setDive(!dive); if (dive && front) pickTarget(front); },
+  dive: () => { setMode(mode === 'dive' ? '' : 'dive'); if (mode && front) pickTarget(front); },
+  fly: () => { fly.way = -1; setMode(mode === 'fly' ? '' : 'fly'); },
+  slow: () => { fly.speed = Math.max(0.05, fly.speed / 1.25); showFlight(); },
+  fast: () => { fly.speed = Math.min(4, fly.speed * 1.25); showFlight(); },
+  in: () => { fly.way = -1; showFlight(); },
+  out: () => { fly.way = 1; showFlight(); },
+  stop: () => setMode(''),
   palette: () => { palette = (palette + 1) % painter.palettes; },
   home: () => go(HOME),
   hide: () => document.body.classList.toggle('bare'),
-  explain: () => { setDive(false); $('explainer').showModal(); $('video').play().catch(() => {}); },
+  explain: () => { setMode(''); held.clear();$('explainer').showModal(); $('video').play().catch(() => {}); },
 };
 $('explainer').addEventListener('close', () => $('video').pause());
 $('explainer').addEventListener('click', (e) => { if (e.target === $('explainer')) $('explainer').close(); });
-for (const id of ['dive', 'palette', 'home', 'explain']) $(id).onclick = actions[id];
+for (const id of ['dive', 'fly', 'slow', 'fast', 'in', 'out', 'palette', 'home', 'explain']) $(id).onclick = actions[id];
 document.querySelectorAll('[data-place]').forEach((b) => { b.onclick = () => go(PLACES[b.dataset.place]); });
 addEventListener('keydown', (e) => {
   if (e.metaKey || e.ctrlKey || e.altKey || $('explainer').open) return;
-  const action = { ' ': 'dive', p: 'palette', h: 'home', u: 'hide', '?': 'explain' }[e.key];
-  if (action) { e.preventDefault(); actions[action](); }
-  else if (PLACES[e.key]) go(PLACES[e.key]);
+  if (/^(Arrow(Left|Right|Up|Down)|i|o)$/.test(e.key)) {
+    e.preventDefault();
+    held.add(e.key);
+    takeOver();
+  }
+  const flying = mode === 'fly' ? { s: 'slow', f: 'fast', i: 'in', o: 'out' }[e.key] : undefined;
+  const action = flying ?? { ' ': 'dive', Enter: 'fly', Escape: 'stop', p: 'palette', h: 'home', u: 'hide', '?': 'explain' }[e.key];
+  if (action) {
+    e.preventDefault();
+    if (flying || !e.repeat) actions[action]();
+  } else if (PLACES[e.key]) go(PLACES[e.key]);
 });
+addEventListener('keyup', (e) => held.delete(e.key));
+addEventListener('blur', () => held.clear());
 
 let painter, renderer;
 try {
