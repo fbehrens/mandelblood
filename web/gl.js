@@ -86,7 +86,9 @@ export function createPainter(canvas) {
       return { tex, w, h };
     },
     release(t) {
-      free.push(t);
+      // Keep only small textures for reuse: a native frame can take hundreds of megabytes.
+      if (t.w * t.h < 1e6) free.push(t);
+      else gl.deleteTexture(t.tex);
       if (free.length > 4) gl.deleteTexture(free.shift().tex);
     },
     upload(t, x, y, w, h, pixels) {

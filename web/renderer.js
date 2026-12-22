@@ -52,7 +52,7 @@ export async function createRenderer(module, painter, onFrame, onError) {
   async function run(v, size, level) {
     const w = Math.ceil(size.w * level), h = Math.ceil(size.h * level);
     const step = v.scale / h, maxIter = wantedIterations(v.scale);
-    const frame = { ...v, w, h, level, maxIter, size, cancelled: false };
+    const frame = { ...v, w, h, level, maxIter, size, computed: 0, cancelled: false };
     job = frame;
     await ensureReference(v, step, maxIter);
     const began = performance.now();
@@ -72,6 +72,7 @@ export async function createRenderer(module, painter, onFrame, onError) {
           if (frame.cancelled) break;
           painter.upload(frame.texture, t.x, t.y, t.w, t.h, r.pixels);
           iterations += r.iterations;
+          frame.computed += t.w * t.h;
           for (let y = 4; y < t.h; y += 8) for (let x = 4; x < t.w; x += 8) {
             frame.samples.push({ x: (t.x + x - w / 2) / h, y: (t.y + y - h / 2) / h, n: r.pixels[(y * t.w + x) * 4], d: r.pixels[(y * t.w + x) * 4 + 3] });
           }
@@ -95,6 +96,12 @@ export async function createRenderer(module, painter, onFrame, onError) {
 
   return {
     threads: workers.length,
+    /** How much of the view's native resolution is computed, from 0 to 1. */
+    progress(v, size) {
+      const finished = same(done, v, size) ? done.level ** 2 : 0;
+      const running = job && same(job, v, size) ? job.computed / (size.w * size.h) : 0;
+      return Math.min(1, Math.max(finished, running));
+    },
     /** Call every animation frame with the view to show; starts or cancels work as needed. */
     pump(v, size) {
       if (job) {

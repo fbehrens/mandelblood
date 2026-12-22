@@ -1,0 +1,155 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Explainer: how the Mandelbrot set is calculated</title>
+<body style="margin:0;background:#000">
+<canvas id="c" width="1280" height="720"></canvas>
+<script>
+// frame(t) draws the picture at t seconds, so render.mjs can step through it exactly.
+const DURATION = 50, W = 1280, H = 720, UNIT = 165, MAX = 60;
+const g = document.getElementById('c').getContext('2d');
+const RED = '#ff4d4d', GOLD = '#ffc061', ICE = '#7cc4ff', TEXT = '#f3ece6';
+const px = (x) => 640 + (x + 0.35) * UNIT, py = (y) => 350 - y * UNIT;
+const clamp = (x) => Math.min(1, Math.max(0, x));
+const ease = (x) => { x = clamp(x); return x * x * (3 - 2 * x); };
+
+// Escape counts for every pixel, computed exactly as the video describes.
+const counts = new Uint8Array(W * H);
+for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) {
+  const cx = (i - 640) / UNIT - 0.35, cy = (350 - j) / UNIT;
+  let x = 0, y = 0, n = 0;
+  while (n < MAX && x * x + y * y <= 4) { [x, y] = [x * x - y * y + cx, 2 * x * y + cy]; n++; }
+  counts[j * W + i] = x * x + y * y > 4 ? n : 255;
+}
+const image = new ImageData(W, H);
+const layer = Object.assign(document.createElement('canvas'), { width: W, height: H });
+function field(limit, alpha) {
+  for (let k = 0; k < counts.length; k++) {
+    const n = counts[k], inside = n > limit, t = 0.42 * Math.sqrt(n);
+    for (let ch = 0; ch < 3; ch++) {
+      const [a, b, p] = [[.5, .5, 0], [.42, .42, .1], [.4, .42, .22]][ch];
+      image.data[4 * k + ch] = inside ? 6 : 255 * clamp(a + b * Math.cos(6.28318 * (t + p + .1))) * 0.85;
+    }
+    image.data[4 * k + 3] = 255;
+  }
+  layer.getContext('2d').putImageData(image, 0, 0);
+  g.globalAlpha = alpha;
+  g.drawImage(layer, 0, 0);
+  g.globalAlpha = 1;
+}
+
+function text(s, x, y, size, color = TEXT, align = 'center') {
+  g.font = `600 ${size}px ui-monospace, Menlo, monospace`;
+  g.textAlign = align;
+  g.fillStyle = color;
+  g.fillText(s, x, y);
+}
+function caption(s, alpha = 1) {
+  g.globalAlpha = alpha;
+  g.font = '600 25px ui-monospace, Menlo, monospace';
+  const w = g.measureText(s).width + 48;
+  g.fillStyle = '#0a080ce0';
+  g.beginPath(); g.roundRect(640 - w / 2, 640, w, 52, 12); g.fill();
+  text(s, 640, 674, 25);
+  g.globalAlpha = 1;
+}
+function line(x0, y0, x1, y1, color, width = 2) {
+  g.strokeStyle = color; g.lineWidth = width;
+  g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke();
+}
+function dot(x, y, r, color) { g.fillStyle = color; g.beginPath(); g.arc(px(x), py(y), r, 0, 7); g.fill(); }
+function plane() {
+  for (let i = -4; i <= 4; i++) {
+    line(px(i), 0, px(i), H, i ? '#ffffff12' : '#ffffff50', 1);
+    line(0, py(i), W, py(i), i ? '#ffffff12' : '#ffffff50', 1);
+    if (i) text(i, px(i) + 14, py(0) + 20, 14, '#ffffff80');
+  }
+  text('real', 1240, py(0) - 10, 15, '#ffffff80');
+  text('imaginary', px(0) + 52, 24, 15, '#ffffff80');
+}
+function circle() {
+  g.setLineDash([8, 8]); g.strokeStyle = '#ffffff70'; g.lineWidth = 2;
+  g.beginPath(); g.arc(px(0), py(0), 2 * UNIT, 0, 7); g.stroke(); g.setLineDash([]);
+  text('distance 2', px(-1.55) - 90, py(1.5), 16, '#ffffff90');
+}
+function orbit(cx, cy, steps, color, width = 2.5) {
+  let x = 0, y = 0, i = 0;
+  for (; i < steps; i++) {
+    const part = ease(steps - i);
+    const nx = x * x - y * y + cx, ny = 2 * x * y + cy;
+    line(px(x), py(y), px(x + (nx - x) * part), py(y + (ny - y) * part), color, width);
+    dot(x, y, width * 1.8, color);
+    x = nx; y = ny;
+  }
+}
+
+const scenes = [
+  [0, 4, () => {
+    field(MAX, 0.35);
+    text('How is the Mandelbrot set calculated?', 640, 340, 44);
+    text('one tiny formula, repeated many times', 640, 395, 24, GOLD);
+  }],
+  [4, 10, (t) => {
+    plane();
+    const k = ease(t / 4), x = 1.2 - 1.6 * k, y = -0.9 + 1.4 * k;
+    dot(x, y, 9, RED);
+    text(`c = ${x.toFixed(2)} ${y < 0 ? '−' : '+'} ${Math.abs(y).toFixed(2)}i`, px(x) + 20, py(y) - 14, 24, RED, 'left');
+    caption('Every pixel stands for one complex number c');
+  }],
+  [10, 15, (t) => {
+    plane();
+    g.fillStyle = '#050508c0'; g.fillRect(0, 0, W, H);
+    text('z = 0', 640, 250, 40, ICE);
+    g.globalAlpha = ease((t - 0.8) * 1.5);
+    text('z  →  z² + c', 640, 350, 72, GOLD);
+    g.globalAlpha = 1;
+    caption('Start at zero: square it, add c, and repeat');
+  }],
+  [15, 22, (t) => {
+    plane(); circle();
+    orbit(-0.15, 0.72, Math.min(26, t * t * 0.7 + t), ICE);
+    dot(-0.15, 0.72, 9, RED); text('c', px(-0.15) - 22, py(0.72) - 8, 24, RED);
+    caption(t < 4 ? 'Here z keeps circling and never gets away' : 'It stays forever: c is in the set, paint it black');
+  }],
+  [22, 29, (t) => {
+    plane(); circle();
+    const steps = Math.min(4, t * 1.1);
+    orbit(0.5, -0.6, steps, GOLD);
+    dot(0.5, -0.6, 9, RED); text('c', px(0.5) + 24, py(-0.6) + 8, 24, RED);
+    text(`steps: ${Math.floor(steps)}`, 1130, 80, 28, GOLD);
+    if (steps >= 4) dot(-1.2389, 1.8206, 9, GOLD);
+    caption(t < 4 ? 'Another c: this time z jumps further out' : 'Past distance 2 it never returns: colour = steps');
+  }],
+  [29, 39, (t) => {
+    const n = Math.max(1, Math.floor(1 + (MAX - 1) * (t / 8.5) ** 2.2));
+    field(Math.min(MAX, n), 1);
+    g.fillStyle = '#0a080cc0'; g.beginPath(); g.roundRect(1000, 40, 240, 58, 12); g.fill();
+    text(`${Math.min(MAX, n)} ${n === 1 ? 'step' : 'steps'}`, 1120, 78, 28, GOLD);
+    caption(t < 5 ? 'Do that for every pixel...' : '...and the more steps, the finer the edge');
+  }],
+  [39, 46, (t) => {
+    g.save();
+    g.translate(640, 330); g.scale(2.3, 2.3); g.translate(-px(-0.3), -py(0.36));
+    plane();
+    const steps = Math.min(14, t * 3);
+    for (let a = 0; a < 6; a++) orbit(-0.15 + 0.03 * Math.cos(a * 1.047), 0.72 + 0.03 * Math.sin(a * 1.047), steps, '#7cc4ff60', 1.2);
+    orbit(-0.15, 0.72, steps, GOLD, 2);
+    g.restore();
+    caption(t < 3.5 ? 'Deep zoom: one orbit in very high precision' : 'Nearby pixels only need their tiny difference to it');
+  }],
+  [46, 50, () => {
+    field(MAX, 0.35);
+    text('Now explore it yourself', 640, 310, 46);
+    text('computed by Blood + WebAssembly', 640, 370, 24, GOLD);
+    text('Thanks to blood-lang.org', 640, 415, 24, RED);
+  }],
+];
+
+function frame(t) {
+  g.fillStyle = '#08070c'; g.fillRect(0, 0, W, H);
+  const [from, to, draw] = scenes.find(([a, b]) => t >= a && t < b) ?? scenes.at(-1);
+  draw(t - from);
+  g.fillStyle = `rgba(5,5,8,${1 - Math.min(ease((t - from) / 0.4), ease((to - t) / 0.4))})`;
+  g.fillRect(0, 0, W, H);
+}
+if (!location.hash) requestAnimationFrame(function loop(ms) { frame(ms / 1000 % DURATION); requestAnimationFrame(loop); });
+</script>

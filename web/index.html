@@ -19,11 +19,17 @@
   #controls { bottom: 18px; left: 50%; transform: translateX(-50%); padding: 7px; display: flex; gap: 5px; max-width: calc(100vw - 20px); overflow-x: auto }
   button { font: inherit; color: inherit; background: #ffffff12; border: 0; border-radius: 7px; padding: 8px 12px; cursor: pointer; white-space: nowrap }
   button:hover { background: #ffffff2c } #dive { background: #c22b2b; min-width: 118px } #dive.on { background: #6d2020 }
+  #progress { position: fixed; z-index: 1; inset: 0 0 auto; height: 4px; background: linear-gradient(90deg, #c22b2b, #ffc061); transform: scaleX(0); transform-origin: left; pointer-events: none; transition: opacity .6s }
+  #progress.done { opacity: 0 } .bare #progress { display: none }
+  #thanks { margin: 10px 0 0; font-size: 12px; opacity: .8 } a { color: #ff7a7a; pointer-events: auto }
+  dialog { padding: 0; border: 1px solid #ffffff2c; border-radius: 12px; background: #08070c; color: inherit; width: min(1100px, 94vw); overflow: hidden }
+  dialog::backdrop { background: #000000b0 } dialog video { display: block; width: 100% } dialog form { padding: 8px; text-align: right }
   #error { inset: auto 18px 80px; padding: 14px; color: #ff9b9b }
   .bare .glass:not(#error) { display: none }
   @media (max-width: 600px) { dl { display: none } #info { width: auto } }
 </style>
 <canvas id="view"></canvas>
+<div id="progress"></div>
 <section id="info" class="glass">
   <h1>Mandelbrot in <b>Blood</b></h1>
   <div id="zoom">1×</div>
@@ -31,11 +37,13 @@
   <dl>
     <dt>speed</dt><dd id="rate">–</dd>
     <dt>frame</dt><dd id="frame">–</dd>
+    <dt>resolution</dt><dd id="sharp">–</dd>
     <dt>iterations</dt><dd id="iter">–</dd>
     <dt>orbit</dt><dd id="bits">–</dd>
     <dt>threads</dt><dd id="threads">–</dd>
     <dt>wasm</dt><dd id="size">–</dd>
   </dl>
+  <p id="thanks">Thanks to <a href="https://blood-lang.org" target="_blank" rel="noopener">blood-lang.org</a></p>
 </section>
 <nav id="controls" class="glass">
   <button id="dive" title="space">▶ Autopilot</button>
@@ -45,7 +53,12 @@
   <button data-place="3" title="3">Elephants</button>
   <button data-place="4" title="4">Lightning</button>
   <button id="home" title="h">Home</button>
+  <button id="explain" title="?">How it works</button>
 </nav>
+<dialog id="explainer">
+  <video id="video" src="explainer.mp4" controls muted playsinline preload="none"></video>
+  <form method="dialog"><button>Close</button></form>
+</dialog>
 <div id="error" class="glass" hidden></div>
 <script type="module" src="main.js"></script>
 </html>

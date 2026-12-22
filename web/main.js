@@ -12,7 +12,7 @@ const PLACES = [
   { x: 0.2925755, y: 0.0149977, scale: 0.004 },
   { x: -0.1011, y: -0.9563, scale: 0.05 },
 ];
-const MIN_SCALE = 1e-240, MAX_SCALE = 6, MAX_PIXELS = 3.5e6;
+const MIN_SCALE = 1e-240, MAX_SCALE = 6;
 
 const fail = (e) => { console.error(e); $('error').textContent = e.message ?? e; $('error').hidden = false; };
 
@@ -101,7 +101,7 @@ let last = performance.now(), saved = 0;
 function tick(now) {
   const dt = Math.min(0.05, (now - last) / 1000);
   last = now;
-  const ratio = Math.min(devicePixelRatio || 1, Math.sqrt(MAX_PIXELS / (innerWidth * innerHeight)));
+  const ratio = devicePixelRatio || 1;
   const size = { w: Math.max(1, Math.round(innerWidth * ratio)), h: Math.max(1, Math.round(innerHeight * ratio)) };
   if (canvas.width !== size.w || canvas.height !== size.h) { canvas.width = size.w; canvas.height = size.h; }
 
@@ -125,6 +125,11 @@ function tick(now) {
   const ahead = velocity > 0 ? Math.min(MAX_SCALE, view.scale * Math.exp(velocity * 0.12)) : view.scale;
   renderer.pump({ ...view, scale: ahead }, size);
   painter.draw([front, back].filter(Boolean).map(layer), now / 1000, palette);
+
+  const sharp = renderer.progress(view, size);
+  $('progress').style.transform = `scaleX(${sharp})`;
+  $('progress').classList.toggle('done', sharp === 1);
+  $('sharp').textContent = sharp === 1 ? 'native' : Math.floor(sharp * 100) + ' %';
 
   const depth = HOME.scale / view.scale;
   $('zoom').textContent = depth < 1e6 ? depth.toFixed(depth < 10 ? 1 : 0) + '×' : depth.toExponential(1).replace(/e\+(\d+)/, (_, n) => ' · 10' + [...n].map((d) => '⁰¹²³⁴⁵⁶⁷⁸⁹'[d]).join('')) + '×';
@@ -171,12 +176,15 @@ const actions = {
   palette: () => { palette = (palette + 1) % painter.palettes; },
   home: () => go(HOME),
   hide: () => document.body.classList.toggle('bare'),
+  explain: () => { setDive(false); $('explainer').showModal(); $('video').play().catch(() => {}); },
 };
-for (const id of ['dive', 'palette', 'home']) $(id).onclick = actions[id];
+$('explainer').addEventListener('close', () => $('video').pause());
+$('explainer').addEventListener('click', (e) => { if (e.target === $('explainer')) $('explainer').close(); });
+for (const id of ['dive', 'palette', 'home', 'explain']) $(id).onclick = actions[id];
 document.querySelectorAll('[data-place]').forEach((b) => { b.onclick = () => go(PLACES[b.dataset.place]); });
 addEventListener('keydown', (e) => {
-  if (e.metaKey || e.ctrlKey || e.altKey) return;
-  const action = { ' ': 'dive', p: 'palette', h: 'home', u: 'hide' }[e.key];
+  if (e.metaKey || e.ctrlKey || e.altKey || $('explainer').open) return;
+  const action = { ' ': 'dive', p: 'palette', h: 'home', u: 'hide', '?': 'explain' }[e.key];
   if (action) { e.preventDefault(); actions[action](); }
   else if (PLACES[e.key]) go(PLACES[e.key]);
 });
