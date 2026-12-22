@@ -23,7 +23,8 @@ let velocity = 0;                 // d ln(scale) / dt
 let anchor = { x: 0, y: 0 };      // zoom centre in view heights from the middle
 let mode = '';                    // '', 'dive' (autopilot) or 'fly' (steered by hand)
 let target = null;                // where the autopilot is heading
-let fly = { way: -1, speed: 0.2 };  // way: -1 zooms in, 1 out; speed as |velocity|
+let fly = { way: -1, speed: 0.2, paused: false };  // way: -1 zooms in, 1 out; speed as |velocity|
+let mouse = { x: 0, y: 0 };       // last pointer position, where Fly mode heads; the middle until it moves
 let pan = { x: 0, y: 0 };         // steering, in view heights per second
 let palette = 0;
 let front = null, back = null;    // finished frames
@@ -87,9 +88,12 @@ function setMode(next) {
 
 function showFlight() {
   $('speed').textContent = (fly.speed / 0.5).toFixed(1) + '×';
-  $('in').classList.toggle('on', fly.way < 0);
-  $('out').classList.toggle('on', fly.way > 0);
+  $('click').textContent = fly.paused ? 'click: resume' : 'click: pause';
+  $('in').classList.toggle('on', !fly.paused && fly.way < 0);
+  $('out').classList.toggle('on', !fly.paused && fly.way > 0);
 }
+
+function flyOn(way) { fly.way = way; fly.paused = false; showFlight(); }
 
 /** Stops the autopilot, which would fight manual input; Fly mode carries on. */
 function takeOver() { if (mode === 'dive') setMode(''); }
@@ -150,9 +154,12 @@ function tick(now) {
       move(anchor.x * pull, anchor.y * pull);
       anchor = offset(target, view);
     }
-  } else if (mode === 'fly' || zoomKey) {
+  } else if (mode === 'fly') {
+    anchor = mouse;
+    cruise(fly.paused ? 0 : fly.way * fly.speed, dt);
+  } else if (zoomKey) {
     anchor = { x: 0, y: 0 };
-    cruise(mode === 'fly' ? fly.way * fly.speed : zoomKey, dt);
+    cruise(zoomKey, dt);
   } else velocity *= Math.exp(-5 * dt);
   if (Math.abs(velocity) > 0.005) zoom(Math.exp(velocity * dt), anchor);
   else velocity = 0;
@@ -181,6 +188,7 @@ function tick(now) {
 
 // Input
 const dragging = new Map();
+let press = null;                 // where the button went down, until it turns into a drag
 const held = new Set();           // steering and zoom keys that are down
 const toView = (e) => ({ x: (e.clientX - innerWidth / 2) / innerHeight, y: (e.clientY - innerHeight / 2) / innerHeight });
 
@@ -193,15 +201,18 @@ canvas.addEventListener('wheel', (e) => {
 }, { passive: false });
 canvas.addEventListener('pointerdown', (e) => {
   canvas.setPointerCapture(e.pointerId);
-  dragging.set(e.pointerId, toView(e));
+  mouse = toView(e);
+  dragging.set(e.pointerId, mouse);
+  press = e.button === 0 && dragging.size === 1 ? { x: e.clientX, y: e.clientY } : null;
   takeOver();
-  velocity = 0;
+  if (mode !== 'fly') velocity = 0;
 });
 canvas.addEventListener('pointermove', (e) => {
-  const was = dragging.get(e.pointerId);
+  const was = dragging.get(e.pointerId), now = toView(e);
+  mouse = now;
   if (!was) return;
-  const now = toView(e);
   dragging.set(e.pointerId, now);
+  if (press && Math.hypot(e.clientX - press.x, e.clientY - press.y) > 4) press = null;
   const other = [...dragging].find(([id]) => id !== e.pointerId)?.[1];
   const share = other ? 0.5 : 1;
   move((was.x - now.x) * share, (was.y - now.y) * share);
@@ -210,16 +221,25 @@ canvas.addEventListener('pointermove', (e) => {
     if (after > 0.01) zoom(before / after, { x: (now.x + other.x) / 2, y: (now.y + other.y) / 2 });
   }
 });
-for (const type of ['pointerup', 'pointercancel']) canvas.addEventListener(type, (e) => dragging.delete(e.pointerId));
-canvas.addEventListener('dblclick', (e) => { anchor = toView(e); velocity = -6; });
+canvas.addEventListener('pointerup', (e) => {
+  dragging.delete(e.pointerId);
+  if (press && mode === 'fly') { fly.paused = !fly.paused; showFlight(); }
+  press = null;
+});
+canvas.addEventListener('pointercancel', (e) => { dragging.delete(e.pointerId); press = null; });
+canvas.addEventListener('dblclick', (e) => {
+  if (mode === 'fly') return;     // there, clicks pause and resume
+  anchor = toView(e);
+  velocity = -6;
+});
 
 const actions = {
   dive: () => { setMode(mode === 'dive' ? '' : 'dive'); if (mode && front) pickTarget(front); },
-  fly: () => { fly.way = -1; setMode(mode === 'fly' ? '' : 'fly'); },
+  fly: () => { flyOn(-1); setMode(mode === 'fly' ? '' : 'fly'); },
   slow: () => { fly.speed = Math.max(0.05, fly.speed / 1.25); showFlight(); },
   fast: () => { fly.speed = Math.min(4, fly.speed * 1.25); showFlight(); },
-  in: () => { fly.way = -1; showFlight(); },
-  out: () => { fly.way = 1; showFlight(); },
+  in: () => flyOn(-1),
+  out: () => flyOn(1),
   stop: () => setMode(''),
   palette: () => { palette = (palette + 1) % painter.palettes; },
   home: () => go(HOME),
