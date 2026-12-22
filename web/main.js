@@ -16,12 +16,14 @@ const MIN_SCALE = 1e-240, MAX_SCALE = 6;
 
 const fail = (e) => { console.error(e); $('error').textContent = e.message ?? e; $('error').hidden = false; };
 
-let view = parseHash() ?? place(HOME);
+const shared = parseHash();       // a link to a spot stays there; other visits start in Fly mode
+// The whole set, but centred on the seahorses: straight ahead from HOME is only black.
+let view = shared ?? place({ ...PLACES[1], scale: HOME.scale });
 let velocity = 0;                 // d ln(scale) / dt
 let anchor = { x: 0, y: 0 };      // zoom centre in view heights from the middle
 let mode = '';                    // '', 'dive' (autopilot) or 'fly' (steered by hand)
 let target = null;                // where the autopilot is heading
-let fly = { way: -1, speed: 0.5 };  // way: -1 zooms in, 1 out; speed as |velocity|
+let fly = { way: -1, speed: 0.2 };  // way: -1 zooms in, 1 out; speed as |velocity|
 let pan = { x: 0, y: 0 };         // steering, in view heights per second
 let palette = 0;
 let front = null, back = null;    // finished frames
@@ -253,5 +255,6 @@ try {
   renderer = await createRenderer(await WebAssembly.compile(bytes), painter, onFrame, fail);
   $('threads').textContent = `${renderer.threads} × SIMD`;
   $('size').textContent = (bytes.byteLength / 1024).toFixed(1) + ' KB';
+  if (!shared) setMode('fly');
   requestAnimationFrame(tick);
 } catch (e) { fail(e); }
